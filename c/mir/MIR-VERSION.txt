@@ -1,5 +1,5 @@
 Vendored snapshot of MIR — https://github.com/vnmakarov/mir
-Upstream commit: dc2c763f1c8bc746102ce87933d866335f9e6c06
+Upstream commit: b1360f38e4e041b3f79a34e4ddee965214b5eace
 
 Contents: the top-level core/JIT sources — mir*.c, mir*.h, and real-time.h —
 which is everything mir.c and mir-gen.c need (arch-specific .c files are
