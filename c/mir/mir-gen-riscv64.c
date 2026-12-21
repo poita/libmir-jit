@@ -1,5 +1,5 @@
 /* This file is a part of MIR project.
-   Copyright (C) 2020-2024 Vladimir Makarov <vmakarov.gcc@gmail.com>.
+   Copyright (C) 2020-2026 Vladimir Makarov <vmakarov.gcc@gmail.com>.
 */
 
 /* In MIR generated code unsigned 32-bit values are zero extended but
@@ -925,6 +925,13 @@ static void target_machinize (gen_ctx_t gen_ctx) {
     case MIR_LDBGE: code = MIR_LDGE; break;
     case MIR_LDBGT: code = MIR_LDGT; break;
     case MIR_LDBLE: code = MIR_LDLE; break;
+    case MIR_BTS:
+    case MIR_BFS: /* sign-extend low 32 bits, then test for nonzero/zero */
+      temp_op = _MIR_new_var_op (ctx, gen_new_temp_reg (gen_ctx, MIR_T_I64, func));
+      new_insn = MIR_new_insn (ctx, MIR_EXT32, temp_op, insn->ops[1]);
+      gen_add_insn_before (gen_ctx, insn, new_insn);
+      insn->ops[1] = temp_op;
+      break;
     case MIR_EQS:
     case MIR_NES:
     case MIR_BEQS:

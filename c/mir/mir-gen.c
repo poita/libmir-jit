@@ -1,5 +1,5 @@
 /* This file is a part of MIR project.
-   Copyright (C) 2018-2024 Vladimir Makarov <vmakarov.gcc@gmail.com>.
+   Copyright (C) 2018-2026 Vladimir Makarov <vmakarov.gcc@gmail.com>.
 */
 
 /* Optimization pipeline:
@@ -43,8 +43,9 @@
    Dead code elimination: Removing insns with unused outputs (for -O2 and above).
    Loop invariant motion (LICM): Moving invarinat insns out of loop (for -O2 and above).
    Pressure relief: Moving insns to decrease register pressure (for -O2 and above).
-   SSA combine: Combining addresses and cmp and branch pairs (for -O2 and above).
-   Out of SSA: Making conventional SSA and removing phi nodes and SSA edges (for -O2 and above).
+   SSA combine: Making conventional SSA, then combining addresses and cmp and branch pairs
+                (for -O2 and above).
+   Out of SSA: Removing phi nodes and SSA edges (for -O2 and above).
    Jump optimizations: Different optimizations on jumps and branches (for -O2 and above).
    Machinize: Machine-dependent code (e.g. in mir-gen-x86_64.c)
               transforming MIR for calls ABI, 2-op insns, etc.  Always.
@@ -53,7 +54,7 @@
                              It is used for register coalescing
    Coalesce: Aggressive register coalescing
    Register Allocator (RA): Priority-based linear scan RA (always) with live range splitting
-                            (for -O2 and above).
+                            (for -O2 and above; functions with JMPI use simplified RA).
    Combine: Code selection by merging data-depended insns into one (for -O1 and above).
    Dead code elimination (DCE): Removing insns with unused outputs (for -O1 and above).
    Generate machine insns: Machine-dependent code (e.g. in mir-gen-x86_64.c) creating
@@ -206,7 +207,8 @@ DEF_VARR (MIR_insn_t);
 
 struct gen_ctx {
   MIR_context_t ctx;
-  unsigned optimize_level; /* 0:fast gen; 1:RA+combiner; 2: +GVN/CCP (default); >=3: everything  */
+  unsigned optimize_level; /* 0: fast gen; 1: RA+combiner; >=2: full pipeline (default, levels >2
+                              are the same) */
   MIR_item_t curr_func_item;
 #if !MIR_NO_GEN_DEBUG
   FILE *debug_file;
@@ -3348,8 +3350,11 @@ static void copy_prop (gen_ctx_t gen_ctx) {
       }
       if (!sign_p && (def_insn->code == MIR_AND || def_insn->code == MIR_ANDS)) {
         if ((se2 = def_insn->ops[1].data) != NULL && (mov_insn = se2->def->insn)->code == MIR_MOV
-            && (mov_insn->ops[1].mode == MIR_OP_INT || mov_insn->ops[1].mode == MIR_OP_UINT))
+            && (mov_insn->ops[1].mode == MIR_OP_INT || mov_insn->ops[1].mode == MIR_OP_UINT)) {
           SWAP (def_insn->ops[1], def_insn->ops[2], temp_op);
+          if ((se2 = def_insn->ops[1].data) != NULL) ((ssa_edge_t) se2)->use_op_num = 1;
+          if ((se2 = def_insn->ops[2].data) != NULL) ((ssa_edge_t) se2)->use_op_num = 2;
+        }
         if ((se2 = def_insn->ops[2].data) == NULL || (mov_insn = se2->def->insn)->code != MIR_MOV
             || (mov_insn->ops[1].mode != MIR_OP_INT && mov_insn->ops[1].mode != MIR_OP_UINT))
           continue;
@@ -3545,9 +3550,10 @@ static void update_mem_availability (gen_ctx_t gen_ctx, bitmap_t mem_av, bb_insn
   bitmap_set_bit_p (mem_av, mem_bb_insn->mem_index);
 }
 
-/* Insns that may change memory not visible in their operands: calls, and the
-   va_* insns, which update the va_list until the target lowers them (after
-   GVN) into calls. */
+/* Insns that may change memory not visible in their operands: calls and the
+   va_* insns, which target machinization (after GVN) expands: VA_ARG and
+   VA_BLOCK_ARG become calls, VA_START is expanded to stores, and VA_END is
+   deleted. */
 static int mem_clobber_insn_p (MIR_insn_t insn) {
   return (MIR_call_code_p (insn->code) || insn->code == MIR_VA_START || insn->code == MIR_VA_ARG
           || insn->code == MIR_VA_BLOCK_ARG || insn->code == MIR_VA_END);
@@ -4727,8 +4733,8 @@ static void gvn_modify (gen_ctx_t gen_ctx) {
                 new_insn->ops[1].data = NULL; /* remove ssa edge taken from load/store op */
                 gen_add_insn_after (gen_ctx, mem_insn, new_insn);
                 new_bb_insn = new_insn->data;
-                if (temp_code == insn->code)                /* an extended value is a new value: */
-                  copy_gvn_info (new_bb_insn, mem_bb_insn); /* otherwise keep its fresh one */
+                if (temp_code == insn->code)                /* same value: copy store GVN info */
+                  copy_gvn_info (new_bb_insn, mem_bb_insn); /* extended value: fresh info */
                 se = op_ref == &mem_insn->ops[0] ? mem_insn->ops[1].data : mem_insn->ops[0].data;
                 add_ssa_edge (gen_ctx, se->def, se->def_op_num, new_bb_insn, 1);
                 DEBUG (2, {
