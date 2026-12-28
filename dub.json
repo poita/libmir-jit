@@ -19,8 +19,8 @@
 			"comment": "Default: compile vendored MIR core+JIT (c/mir) with cc and link the objects.",
 			"preGenerateCommands": [
 				"mkdir -p $PACKAGE_DIR/.mir-build",
-				"test -f $PACKAGE_DIR/.mir-build/mir.o || cc -c -O2 -I$PACKAGE_DIR/c/mir $PACKAGE_DIR/c/mir/mir.c -o $PACKAGE_DIR/.mir-build/mir.o",
-				"test -f $PACKAGE_DIR/.mir-build/mir-gen.o || cc -c -O2 -I$PACKAGE_DIR/c/mir $PACKAGE_DIR/c/mir/mir-gen.c -o $PACKAGE_DIR/.mir-build/mir-gen.o"
+				"test $PACKAGE_DIR/.mir-build/mir.o -nt $PACKAGE_DIR/c/mir/MIR-VERSION.txt || cc -c -O2 -I$PACKAGE_DIR/c/mir $PACKAGE_DIR/c/mir/mir.c -o $PACKAGE_DIR/.mir-build/mir.o",
+				"test $PACKAGE_DIR/.mir-build/mir-gen.o -nt $PACKAGE_DIR/c/mir/MIR-VERSION.txt || cc -c -O2 -I$PACKAGE_DIR/c/mir $PACKAGE_DIR/c/mir/mir-gen.c -o $PACKAGE_DIR/.mir-build/mir-gen.o"
 			],
 			"lflags": [
 				"$PACKAGE_DIR/.mir-build/mir.o",
@@ -32,9 +32,9 @@
 			"comment": "Bundled MIR plus the c2mir C11->MIR frontend (compiles c/mir/c2mir).",
 			"preGenerateCommands": [
 				"mkdir -p $PACKAGE_DIR/.mir-build",
-				"test -f $PACKAGE_DIR/.mir-build/mir.o || cc -c -O2 -I$PACKAGE_DIR/c/mir $PACKAGE_DIR/c/mir/mir.c -o $PACKAGE_DIR/.mir-build/mir.o",
-				"test -f $PACKAGE_DIR/.mir-build/mir-gen.o || cc -c -O2 -I$PACKAGE_DIR/c/mir $PACKAGE_DIR/c/mir/mir-gen.c -o $PACKAGE_DIR/.mir-build/mir-gen.o",
-				"test -f $PACKAGE_DIR/.mir-build/c2mir.o || cc -c -O2 -I$PACKAGE_DIR/c/mir -I$PACKAGE_DIR/c/mir/c2mir $PACKAGE_DIR/c/mir/c2mir/c2mir.c -o $PACKAGE_DIR/.mir-build/c2mir.o"
+				"test $PACKAGE_DIR/.mir-build/mir.o -nt $PACKAGE_DIR/c/mir/MIR-VERSION.txt || cc -c -O2 -I$PACKAGE_DIR/c/mir $PACKAGE_DIR/c/mir/mir.c -o $PACKAGE_DIR/.mir-build/mir.o",
+				"test $PACKAGE_DIR/.mir-build/mir-gen.o -nt $PACKAGE_DIR/c/mir/MIR-VERSION.txt || cc -c -O2 -I$PACKAGE_DIR/c/mir $PACKAGE_DIR/c/mir/mir-gen.c -o $PACKAGE_DIR/.mir-build/mir-gen.o",
+				"test $PACKAGE_DIR/.mir-build/c2mir.o -nt $PACKAGE_DIR/c/mir/MIR-VERSION.txt || cc -c -O2 -I$PACKAGE_DIR/c/mir -I$PACKAGE_DIR/c/mir/c2mir $PACKAGE_DIR/c/mir/c2mir/c2mir.c -o $PACKAGE_DIR/.mir-build/c2mir.o"
 			],
 			"lflags": [
 				"$PACKAGE_DIR/.mir-build/mir.o",
