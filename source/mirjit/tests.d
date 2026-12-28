@@ -61,6 +61,40 @@ unittest
     assert(fn(a.ptr, 0) == 0);          // empty: loop exits immediately
 }
 
+// MIR_other_finish frees the IR but generated code keeps running until
+// MIR_code_finish / MIR_finish.
+unittest
+{
+    alias IncFn = extern (C) long function(long) nothrow @nogc;
+
+    auto ctx = MIR_init();
+    scope (exit) MIR_finish(ctx);   // after either partial finish, MIR_finish is still allowed
+
+    auto m = MIR_new_module(ctx, "t2");
+    MIR_type_t[1] res = [MIR_T_I64];
+    MIR_var_t[1] vars = [MIR_var_t(MIR_T_I64, "x")];
+    auto item = MIR_new_func_arr(ctx, "inc", 1, res.ptr, 1, vars.ptr);
+    auto func = MIR_get_item_func(ctx, item);
+    auto x = MIR_reg(ctx, "x", func);
+    MIR_op_t[3] add = [MIR_new_reg_op(ctx, x), MIR_new_reg_op(ctx, x), MIR_new_int_op(ctx, 1)];
+    MIR_append_insn(ctx, item, MIR_new_insn_arr(ctx, MIR_ADD, 3, add.ptr));
+    MIR_op_t[1] ret = [MIR_new_reg_op(ctx, x)];
+    MIR_append_insn(ctx, item, MIR_new_insn_arr(ctx, MIR_RET, 1, ret.ptr));
+    MIR_finish_func(ctx);
+    MIR_finish_module(ctx);
+
+    MIR_load_module(ctx, m);
+    MIR_gen_init(ctx);
+    MIR_link(ctx, &MIR_set_gen_interface, null);
+    auto fn = cast(IncFn) MIR_gen(ctx, item);
+    MIR_gen_finish(ctx);
+
+    MIR_other_finish(ctx);
+    assert(fn(41) == 42);           // machine code survives the IR being freed
+    MIR_other_finish(ctx);          // second call is a no-op
+    MIR_code_finish(ctx);
+}
+
 // Reimplemented inline predicates behave as in the header.
 unittest
 {

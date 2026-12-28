@@ -131,7 +131,7 @@ static lib_t std_libs[] = {{"C:\\Windows\\System32\\msvcrt.dll", NULL},
                            {"C:\\Windows\\System32\\ucrtbase.dll", NULL}};
 static const char *std_lib_dirs[] = {"C:\\Windows\\System32"};
 static const char *lib_suffix = ".dll";
-#define dlopen(n, f) LoadLibrary (n)
+#define dlopen(n, f) LoadLibraryA (n)
 #define dlclose(h) FreeLibrary (h)
 #define dlsym(h, s) GetProcAddress (h, s)
 #endif
@@ -183,6 +183,7 @@ static void *open_lib (const char *dir, const char *name) {
 
 static void process_extra_lib (char *lib_name) {
   lib_t lib;
+  lib.handler = NULL;
 
   lib.name = lib_name;
   for (size_t i = 0; i < VARR_LENGTH (char_ptr_t, lib_dirs); i++)

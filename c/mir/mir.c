@@ -1,5 +1,5 @@
 /* This file is a part of MIR project.
-   Copyright (C) 2018-2024 Vladimir Makarov <vmakarov.gcc@gmail.com>.
+   Copyright (C) 2018-2026 Vladimir Makarov <vmakarov.gcc@gmail.com>.
 */
 
 #include "mir.h"
@@ -122,9 +122,8 @@ int _MIR_reserved_ref_name_p (MIR_context_t ctx MIR_UNUSED, const char *name) {
 }
 
 /* Reserved names:
-   fp - frame pointer
    hr<number> - a hardware reg
-   lc<number> - a temp item */
+   .lc... - a temp item */
 int _MIR_reserved_name_p (MIR_context_t ctx, const char *name) {
   size_t i, start;
 
@@ -878,8 +877,21 @@ static void remove_all_modules (MIR_context_t ctx) {
   remove_module (ctx, &environment_module, FALSE);
 }
 
-void MIR_finish (MIR_context_t ctx) {
+/* Free everything in CTX except the generated machine code, so the code can
+   still be executed after the MIR representation is gone.  See MIR.md for
+   what can be called afterwards.  */
+void MIR_other_finish (MIR_context_t ctx) {
+  if (ctx->string_ctx == NULL) return; /* already called */
   interp_finish (ctx);
+  /* Report an unfinished func/module now: remove_all_modules and the string_finish below free the
+     func/module and the strings they name, so reading their names afterwards would be a
+     use-after-free.  */
+  if (curr_func != NULL)
+    MIR_get_error_func (ctx) (MIR_finish_error, "finish when function %s is not finished",
+                              curr_func->name);
+  if (curr_module != NULL)
+    MIR_get_error_func (ctx) (MIR_finish_error, "finish when module %s is not finished",
+                              curr_module->name);
   remove_all_modules (ctx);
   HTAB_DESTROY (MIR_item_t, module_item_tab);
   VARR_DESTROY (MIR_module_t, modules_to_link);
@@ -903,16 +915,22 @@ void MIR_finish (MIR_context_t ctx) {
   string_finish (ctx->alloc, &aliases, &alias_tab);
   simplify_finish (ctx);
   VARR_DESTROY (size_t, insn_nops);
-  code_finish (ctx);
   hard_reg_name_finish (ctx);
-  if (curr_func != NULL)
-    MIR_get_error_func (ctx) (MIR_finish_error, "finish when function %s is not finished",
-                              curr_func->name);
-  if (curr_module != NULL)
-    MIR_get_error_func (ctx) (MIR_finish_error, "finish when module %s is not finished",
-                              curr_module->name);
   MIR_free (ctx->alloc, ctx->string_ctx);
   MIR_free (ctx->alloc, ctx->alias_ctx);
+  ctx->string_ctx = NULL;
+  ctx->alias_ctx = NULL;
+}
+
+/* Free the generated machine code of CTX.  */
+void MIR_code_finish (MIR_context_t ctx) {
+  if (ctx->machine_code_ctx != NULL) code_finish (ctx);
+}
+
+void MIR_finish (MIR_context_t ctx) {
+  /* Free the code first so an unfinished func/module error still releases it, as before.  */
+  MIR_code_finish (ctx);
+  MIR_other_finish (ctx);
   MIR_free (ctx->alloc, ctx);
   ctx = NULL;
 }
@@ -1294,7 +1312,7 @@ static MIR_proto_t create_proto (MIR_context_t ctx, const char *name, size_t nre
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for creation of proto %s", name);
   proto->name = get_ctx_str (ctx, name);
   proto->res_types = (MIR_type_t *) ((char *) proto + sizeof (struct MIR_proto));
-  /* canonicalized like the func's result and var types (new_func_arr): on a
+  /* canonicalized like the func's result types and register types (new_func_arr): on a
      host whose long double is double a raw MIR_T_LD here would meet the
      canonical D register of a call's result or argument operand */
   for (size_t i = 0; i < nres; i++) proto->res_types[i] = canon_type (res_types[i]);
@@ -2655,24 +2673,39 @@ htab_hash_t MIR_op_hash_step (MIR_context_t ctx, htab_hash_t h, MIR_op_t op) {
   case MIR_OP_VAR: return (htab_hash_t) mir_hash_step (h, (uint64_t) op.u.var);
   case MIR_OP_INT: return (htab_hash_t) mir_hash_step (h, (uint64_t) op.u.i);
   case MIR_OP_UINT: return (htab_hash_t) mir_hash_step (h, (uint64_t) op.u.u);
+  /* MIR_op_eq_p compares floating-point values numerically, so +0.0 and -0.0 are equal, hash the
+     unsigned zero so that equal values hash equally. */
   case MIR_OP_FLOAT: {
     union {
       double d;
       uint64_t u;
     } u;
 
-    u.d = op.u.f;
+    u.d = op.u.f == 0 ? 0 : op.u.f;
     return (htab_hash_t) mir_hash_step (h, u.u);
   }
-  case MIR_OP_DOUBLE: return (htab_hash_t) mir_hash_step (h, op.u.u);
-  case MIR_OP_LDOUBLE: {
+  case MIR_OP_DOUBLE: {
     union {
-      long double ld;
-      uint64_t u[2];
+      double d;
+      uint64_t u;
     } u;
 
-    u.ld = op.u.ld;
-    return (htab_hash_t) mir_hash_step (mir_hash_step (h, u.u[0]), u.u[1]);
+    u.d = op.u.d == 0 ? 0 : op.u.d;
+    return (htab_hash_t) mir_hash_step (h, u.u);
+  }
+  case MIR_OP_LDOUBLE: {
+    /* The object representation of a long double may include padding bytes (an 80-bit x87 value
+       stored in 16 bytes) and a negative zero, while MIR_op_eq_p compares values numerically.  Hash
+       the value converted to double: equal long doubles convert to equal doubles.  The coarser hash
+       only causes rare collisions that MIR_op_eq_p then resolves. */
+    union {
+      double d;
+      uint64_t u;
+    } u;
+
+    u.d = (double) op.u.ld;
+    if (u.d == 0) u.u = 0;
+    return (htab_hash_t) mir_hash_step (h, u.u);
   }
   case MIR_OP_REF:
     if (op.u.ref->item_type == MIR_export_item || op.u.ref->item_type == MIR_import_item)
@@ -3562,9 +3595,19 @@ static void make_one_ret (MIR_context_t ctx, MIR_item_t func_item) {
     ret_label = MIR_new_label (ctx);
     MIR_insert_insn_before (ctx, func_item, last_ret_insn, ret_label);
   }
-  for (i = 0; i < func->nres; i++) { /* generate ext insn before last ret */
-    ret_reg_op = last_ret_insn->ops[i];
-    VARR_PUSH (MIR_op_t, ret_ops, ret_reg_op);
+  for (i = 0; i < func->nres; i++) {
+    if (ret_label != NULL && func->nres > 1) {
+      /* The last ret can repeat an operand or use a source of another ret.
+         Give each result a fresh destination and copy the last ret's inputs
+         before the common label so other paths skip these moves.  */
+      mov_code = get_type_move_code (res_types[i]);
+      ret_reg = new_temp_reg (ctx, mov_code == MIR_MOV ? MIR_T_I64 : res_types[i], func);
+      ret_reg_op = MIR_new_reg_op (ctx, ret_reg);
+      MIR_insert_insn_before (ctx, func_item, ret_label,
+                              MIR_new_insn (ctx, mov_code, ret_reg_op, last_ret_insn->ops[i]));
+      last_ret_insn->ops[i] = ret_reg_op;
+    }
+    VARR_PUSH (MIR_op_t, ret_ops, last_ret_insn->ops[i]);
     switch (res_types[i]) {
     case MIR_T_I8: ext_code = MIR_EXT8; break;
     case MIR_T_U8: ext_code = MIR_UEXT8; break;
@@ -3575,8 +3618,7 @@ static void make_one_ret (MIR_context_t ctx, MIR_item_t func_item) {
     default: ext_code = MIR_INVALID_INSN; break;
     }
     if (ext_code == MIR_INVALID_INSN) continue;
-    mov_code = get_type_move_code (res_types[i]);
-    ret_reg = _MIR_new_temp_reg (ctx, mov_code == MIR_MOV ? MIR_T_I64 : res_types[i], func);
+    ret_reg = new_temp_reg (ctx, MIR_T_I64, func);
     ret_reg_op = MIR_new_reg_op (ctx, ret_reg);
     MIR_insert_insn_before (ctx, func_item, last_ret_insn,
                             MIR_new_insn (ctx, ext_code, ret_reg_op, last_ret_insn->ops[i]));
@@ -4629,7 +4671,21 @@ static const int CURR_BIN_VERSION = 1;
 
 DEF_VARR (MIR_str_t);
 DEF_VARR (uint64_t);
-DEF_VARR (MIR_label_t);
+
+typedef struct label_map_el {
+  uint64_t num; /* key */
+  MIR_label_t label;
+  MIR_func_t func;
+} label_map_el_t;
+DEF_HTAB (label_map_el_t);
+
+static htab_hash_t label_map_hash (label_map_el_t el, void *arg MIR_UNUSED) {
+  return (htab_hash_t) mir_hash_step (0, el.num);
+}
+
+static int label_map_eq (label_map_el_t el1, label_map_el_t el2, void *arg MIR_UNUSED) {
+  return el1.num == el2.num;
+}
 
 struct io_ctx {
   FILE *io_file;
@@ -4643,7 +4699,7 @@ struct io_ctx {
   HTAB (string_t) * output_string_tab;
   VARR (MIR_str_t) * bin_strings;
   VARR (uint64_t) * insn_label_string_nums;
-  VARR (MIR_label_t) * func_labels;
+  HTAB (label_map_el_t) * label_map;
   size_t output_insns_len, output_labs_len;
   size_t output_regs_len, output_mem_len, output_int_len, output_float_len;
 };
@@ -4659,7 +4715,7 @@ struct io_ctx {
 #define output_string_tab ctx->io_ctx->output_string_tab
 #define bin_strings ctx->io_ctx->bin_strings
 #define insn_label_string_nums ctx->io_ctx->insn_label_string_nums
-#define func_labels ctx->io_ctx->func_labels
+#define label_map ctx->io_ctx->label_map
 #define output_insns_len ctx->io_ctx->output_insns_len
 #define output_labs_len ctx->io_ctx->output_labs_len
 #define output_regs_len ctx->io_ctx->output_regs_len
@@ -4816,15 +4872,15 @@ static size_t write_ldouble (MIR_context_t ctx, writer_func_t writer, long doubl
 static size_t write_str_tag (MIR_context_t ctx, writer_func_t writer, MIR_str_t str,
                              bin_tag_t start_tag) {
   size_t nb;
-  int ok_p;
   string_t string;
 
   if (writer == NULL) {
     string_store (ctx, &output_strings, &output_string_tab, str);
     return 0;
   }
-  ok_p = string_find (&output_strings, &output_string_tab, str, &string);
-  mir_assert (ok_p && string.num >= 1);
+  if (!string_find (&output_strings, &output_string_tab, str, &string))
+    MIR_get_error_func (ctx) (MIR_binary_io_error, "string not found in output tab");
+  mir_assert (string.num >= 1);
   nb = uint_length (string.num - 1);
   mir_assert (nb <= 4);
   if (nb == 0) nb = 1;
@@ -5268,14 +5324,24 @@ static MIR_reg_t to_reg (MIR_context_t ctx, uint64_t reg_str_num, MIR_item_t fun
 }
 
 static MIR_label_t to_lab (MIR_context_t ctx, uint64_t lab_num) {
-  MIR_label_t lab;
+  label_map_el_t el, res;
 
-  while (lab_num >= VARR_LENGTH (MIR_label_t, func_labels))
-    VARR_PUSH (MIR_label_t, func_labels, NULL);
-  if ((lab = VARR_GET (MIR_label_t, func_labels, lab_num)) != NULL) return lab;
-  lab = create_label (ctx, lab_num);
-  VARR_SET (MIR_label_t, func_labels, lab_num, lab);
-  return lab;
+  el.num = lab_num;
+  if (HTAB_DO (label_map_el_t, label_map, el, HTAB_FIND, res)) return res.label;
+  el.label = create_label (ctx, lab_num);
+  el.func = NULL;
+  HTAB_DO (label_map_el_t, label_map, el, HTAB_INSERT, res);
+  return el.label;
+}
+
+static void define_label (MIR_context_t ctx, uint64_t lab_num, MIR_func_t func) {
+  label_map_el_t el, res;
+
+  el.num = lab_num;
+  if (!HTAB_DO (label_map_el_t, label_map, el, HTAB_FIND, res) || res.func != NULL)
+    MIR_get_error_func (ctx) (MIR_binary_io_error, "redefined label %lu", (unsigned long) lab_num);
+  res.func = func;
+  HTAB_DO (label_map_el_t, label_map, res, HTAB_REPLACE, res);
 }
 
 static int64_t read_int (MIR_context_t ctx, const char *err_msg) {
@@ -5550,6 +5616,7 @@ void MIR_read_with_func (MIR_context_t ctx, int (*const reader) (MIR_context_t))
   MIR_item_t func, item;
 
   io_reader = reader;
+  HTAB_CLEAR (label_map_el_t, label_map);
 #ifndef MIR_NO_BIN_COMPRESSION
   if ((io_reduce_data = reduce_decode_start (ctx->alloc, reduce_reader, ctx)) == NULL)
     MIR_get_error_func (ctx) (MIR_binary_io_error,
@@ -5581,6 +5648,7 @@ void MIR_read_with_func (MIR_context_t ctx, int (*const reader) (MIR_context_t))
         if (module != NULL)
           MIR_get_error_func (ctx) (MIR_binary_io_error, "nested module %s", name);
         module = MIR_new_module (ctx, name);
+        HTAB_CLEAR (label_map_el_t, label_map);
       } else if (strcmp (name, "endmodule") == 0) {
         if (VARR_LENGTH (uint64_t, insn_label_string_nums) != 0)
           MIR_get_error_func (ctx) (MIR_binary_io_error, "endmodule should have no labels");
@@ -5617,7 +5685,6 @@ void MIR_read_with_func (MIR_context_t ctx, int (*const reader) (MIR_context_t))
           func = MIR_new_func_arr (ctx, name, nres, VARR_ADDR (MIR_type_t, proto_types),
                                    VARR_LENGTH (MIR_var_t, proto_vars),
                                    VARR_ADDR (MIR_var_t, proto_vars));
-        VARR_TRUNC (MIR_label_t, func_labels, 0);
       } else if (strcmp (name, "endfunc") == 0) {
         if (VARR_LENGTH (uint64_t, insn_label_string_nums) != 0)
           MIR_get_error_func (ctx) (MIR_binary_io_error, "endfunc should have no labels");
@@ -5664,9 +5731,19 @@ void MIR_read_with_func (MIR_context_t ctx, int (*const reader) (MIR_context_t))
           MIR_get_error_func (ctx) (MIR_binary_io_error, "lref data %s should have no labels",
                                     name == NULL ? "" : name);
         i = read_int (ctx, "wrong lref label num");
-        lab = create_label (ctx, i);
+        if (i < 0 || (uint64_t) i > UINT32_MAX)
+          MIR_get_error_func (ctx) (MIR_binary_io_error, "wrong lref label num %lld",
+                                    (long long) i);
+        lab = to_lab (ctx, (uint64_t) i);
         i = read_int (ctx, "wrong 2nd lref label num");
-        lab2 = i < 0 ? NULL : create_label (ctx, i);
+        if (i < 0) {
+          lab2 = NULL;
+        } else {
+          if ((uint64_t) i > UINT32_MAX)
+            MIR_get_error_func (ctx) (MIR_binary_io_error, "wrong 2nd lref label num %lld",
+                                      (long long) i);
+          lab2 = to_lab (ctx, (uint64_t) i);
+        }
         i = read_int (ctx, "wrong lref disp");
         MIR_new_lref_data (ctx, name, lab, lab2, i);
       } else if (strcmp (name, "nexpr") == 0 || strcmp (name, "expr") == 0) {
@@ -5814,7 +5891,7 @@ void MIR_read_with_func (MIR_context_t ctx, int (*const reader) (MIR_context_t))
           if (!global_p) {
             MIR_new_func_reg (ctx, func->u.func, tag_type (type_tag), name);
           } else if (TAG_NAME1 <= tag && tag <= TAG_NAME4) {
-            const char *reg_name = to_str (ctx, get_uint (ctx, tag - TAG_NAME1 + 1)).s;
+            const char *reg_name = to_str (ctx, attr.u).s;
             MIR_new_global_func_reg (ctx, func->u.func, tag_type (type_tag), name, reg_name);
             tag = read_token (ctx, &attr);
           } else {
@@ -5825,15 +5902,22 @@ void MIR_read_with_func (MIR_context_t ctx, int (*const reader) (MIR_context_t))
         MIR_get_error_func (ctx) (MIR_binary_io_error, "unknown insn name %s", name);
       }
     } else if (TAG_U0 <= tag && tag <= TAG_U8) { /* insn code */
-      MIR_insn_code_t insn_code = attr.u;
+      uint64_t code = attr.u;
+      MIR_insn_code_t insn_code;
 
-      if (insn_code >= MIR_LABEL)
-        MIR_get_error_func (ctx) (MIR_binary_io_error, "wrong insn code %d", insn_code);
-      if (insn_code == MIR_UNSPEC || insn_code == MIR_USE || insn_code == MIR_PHI)
-        MIR_get_error_func (ctx) (MIR_binary_io_error,
-                                  "UNSPEC, USE, or PHI is not portable and can not be read");
+      if (func == NULL) MIR_get_error_func (ctx) (MIR_binary_io_error, "insn outside func");
+      /* Property insns (PRSET/PRBEQ/PRBNE) are written by the generator into binary MIR, so they
+         must be readable; only the pseudo-insns and codes the writer never emits are rejected.
+         Check the full 64-bit value before converting it to the enum to reject wrapped values. */
+      if (code == MIR_LABEL || code == MIR_UNSPEC || code == MIR_USE || code == MIR_PHI
+          || code >= MIR_INVALID_INSN)
+        MIR_get_error_func (ctx) (MIR_binary_io_error, "wrong insn code %lu", (unsigned long) code);
+      insn_code = (MIR_insn_code_t) code;
       for (size_t j = 0; j < VARR_LENGTH (uint64_t, insn_label_string_nums); j++) {
-        lab = to_lab (ctx, VARR_GET (uint64_t, insn_label_string_nums, j));
+        uint64_t lab_num = VARR_GET (uint64_t, insn_label_string_nums, j);
+
+        lab = to_lab (ctx, lab_num);
+        define_label (ctx, lab_num, func->u.func);
         MIR_append_insn (ctx, func, lab);
       }
       nop = insn_code_nops (ctx, insn_code);
@@ -5879,11 +5963,11 @@ static void io_init (MIR_context_t ctx) {
   VARR_CREATE (MIR_op_t, read_insn_ops, ctx->alloc, 0);
   VARR_CREATE (MIR_str_t, bin_strings, ctx->alloc, 512);
   VARR_CREATE (uint64_t, insn_label_string_nums, ctx->alloc, 64);
-  VARR_CREATE (MIR_label_t, func_labels, ctx->alloc, 512);
+  HTAB_CREATE (label_map_el_t, label_map, ctx->alloc, 512, label_map_hash, label_map_eq, NULL);
 }
 
 static void io_finish (MIR_context_t ctx) {
-  VARR_DESTROY (MIR_label_t, func_labels);
+  HTAB_DESTROY (label_map_el_t, label_map);
   VARR_DESTROY (uint64_t, insn_label_string_nums);
   VARR_DESTROY (MIR_str_t, bin_strings);
   VARR_DESTROY (MIR_op_t, read_insn_ops);
@@ -5992,21 +6076,26 @@ static void scan_error (MIR_context_t ctx, const char *format, ...) {
   sprintf (message, "ln %lu: ", (unsigned long) curr_lno);
   VARR_PUSH_ARR (char, error_msg_buf, message, strlen (message));
   len = vsnprintf (message, sizeof (message), format, va);
+  /* vsnprintf returns the length the message would have had, which can exceed the space actually
+     stored in message; push only what is there to avoid reading past the end of stack buffer. */
+  if (len > sizeof (message) - 1) len = sizeof (message) - 1;
   VARR_PUSH_ARR (char, error_msg_buf, message, len);
   VARR_PUSH_ARR (char, error_msg_buf, "\n", 2); /* add '\n' and '\0' */
   va_end (va);
   longjmp (error_jmp_buf, TRUE);
 }
 
+enum scan_number_code { NUMBER_OK, ABSENT_EXPONENT, NON_DECIMAL_FLOAT, WRONG_OCTAL_INT };
+
 /* Read number using GET_CHAR and UNGET_CHAR and already read
    character CH.  It should be guaranted that the input has a righ
    prefix (+|-)?[0-9].  Return base, float and double flag through
    BASE, FLOAT_P, DOUBLE_P.  Put number representation (0x or 0X
-   prefix is removed) into TEMP_STRING.  */
-static void scan_number (MIR_context_t ctx, int ch, int get_char (MIR_context_t),
-                         void unget_char (MIR_context_t, int), int *base, int *float_p,
-                         int *double_p, int *ldouble_p) {
-  enum scan_number_code { NUMBER_OK, ABSENT_EXPONENT, NON_DECIMAL_FLOAT, WRONG_OCTAL_INT };
+   prefix is removed) into TEMP_STRING.  Return NUMBER_OK if the
+   number is well-formed, otherwise the detected error code.  */
+static enum scan_number_code scan_number (MIR_context_t ctx, int ch, int get_char (MIR_context_t),
+                                          void unget_char (MIR_context_t, int), int *base,
+                                          int *float_p, int *double_p, int *ldouble_p) {
   enum scan_number_code err_code = NUMBER_OK;
   int dec_p, hex_p, hex_char_p;
 
@@ -6081,6 +6170,7 @@ static void scan_number (MIR_context_t ctx, int ch, int get_char (MIR_context_t)
     err_code = WRONG_OCTAL_INT;
   VARR_PUSH (char, temp_string, '\0');
   unget_char (ctx, ch);
+  return err_code;
 }
 
 static void scan_string (MIR_context_t ctx, token_t *t, int c, int get_char (MIR_context_t),
@@ -6207,13 +6297,20 @@ static void scan_token (MIR_context_t ctx, token_t *token, int (*get_char) (MIR_
         const char *repr;
         char *end;
         int next_ch, base, float_p, double_p, ldouble_p;
+        enum scan_number_code err_code;
 
         if (ch == '+' || ch == '-') {
           next_ch = get_char (ctx);
           if (!isdigit (next_ch)) scan_error (ctx, "no number after a sign %c", ch);
           unget_char (ctx, next_ch);
         }
-        scan_number (ctx, ch, get_char, unget_char, &base, &float_p, &double_p, &ldouble_p);
+        err_code
+          = scan_number (ctx, ch, get_char, unget_char, &base, &float_p, &double_p, &ldouble_p);
+        if (err_code != NUMBER_OK)
+          scan_error (ctx, err_code == ABSENT_EXPONENT
+                             ? "exponent without digits in floating constant"
+                           : err_code == NON_DECIMAL_FLOAT ? "non-decimal floating constant"
+                                                           : "invalid digit in octal constant");
         repr = VARR_ADDR (char, temp_string);
         errno = 0;
         if (float_p) {
@@ -6231,8 +6328,7 @@ static void scan_token (MIR_context_t ctx, token_t *token, int (*get_char) (MIR_
                                                           : strtoull (repr, &end, base));
         }
         mir_assert (*end == '\0');
-        if (errno != 0) {
-        }
+        if (errno != 0) scan_error (ctx, "numeric constant out of range");
         return;
       } else {
         VARR_PUSH (char, temp_string, '\0');
@@ -6565,12 +6661,14 @@ void MIR_scan_string (MIR_context_t ctx, const char *str) {
           if (t.code == TC_LEFT_PAR) {
             scan_token (ctx, &t, get_string_char, unget_string_char);
             if (t.code == TC_NAME) {
+              if (func == NULL) scan_error (ctx, "register outside func");
               op.u.mem.base = MIR_reg (ctx, t.u.name, func->u.func);
               scan_token (ctx, &t, get_string_char, unget_string_char);
             }
             if (t.code == TC_COMMA) {
               scan_token (ctx, &t, get_string_char, unget_string_char);
               if (t.code != TC_NAME) scan_error (ctx, "wrong index");
+              if (func == NULL) scan_error (ctx, "register outside func");
               op.u.mem.index = MIR_reg (ctx, t.u.name, func->u.func);
               scan_token (ctx, &t, get_string_char, unget_string_char);
               if (t.code == TC_COMMA) {

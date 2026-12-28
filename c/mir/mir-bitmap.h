@@ -1,5 +1,5 @@
 /* This file is a part of MIR project.
-   Copyright (C) 2018-2024 Vladimir Makarov <vmakarov.gcc@gmail.com>.
+   Copyright (C) 2018-2026 Vladimir Makarov <vmakarov.gcc@gmail.com>.
 */
 
 #ifndef MIR_BITMAP_H
@@ -252,13 +252,14 @@ static inline size_t bitmap_bit_max (const_bitmap_t bm) {
 
 static inline int bitmap_op2 (bitmap_t dst, const_bitmap_t src1, const_bitmap_t src2,
                               bitmap_el_t (*op) (bitmap_el_t, bitmap_el_t)) {
-  size_t i, len, bound, src1_len, src2_len;
+  size_t i, len, bound, dst_len, src1_len, src2_len;
   bitmap_el_t old, *dst_addr, *src1_addr, *src2_addr;
   int change_p = FALSE;
 
   src1_len = VARR_LENGTH (bitmap_el_t, src1);
   src2_len = VARR_LENGTH (bitmap_el_t, src2);
   len = bitmap_el_max2 (src1_len, src2_len);
+  dst_len = VARR_LENGTH (bitmap_el_t, dst);
   bitmap_expand (dst, len * BITMAP_WORD_BITS);
   dst_addr = VARR_ADDR (bitmap_el_t, dst);
   src1_addr = VARR_ADDR (bitmap_el_t, src1);
@@ -270,6 +271,13 @@ static inline int bitmap_op2 (bitmap_t dst, const_bitmap_t src1, const_bitmap_t 
       bound = i + 1;
     if (old != dst_addr[i]) change_p = TRUE;
   }
+  /* The truncation below also removes the destination words the loop did not visit (when DST was
+     longer than both sources); a nonzero removed word is a change as well. */
+  for (i = len; i < dst_len; i++)
+    if (dst_addr[i] != 0) {
+      change_p = TRUE;
+      break;
+    }
   VARR_TRUNC (bitmap_el_t, dst, bound);
   return change_p;
 }
@@ -297,7 +305,7 @@ static inline int bitmap_ior (bitmap_t dst, bitmap_t src1, bitmap_t src2) {
 static inline int bitmap_op3 (bitmap_t dst, const_bitmap_t src1, const_bitmap_t src2,
                               const_bitmap_t src3,
                               bitmap_el_t (*op) (bitmap_el_t, bitmap_el_t, bitmap_el_t)) {
-  size_t i, len, bound, src1_len, src2_len, src3_len;
+  size_t i, len, bound, dst_len, src1_len, src2_len, src3_len;
   bitmap_el_t old, *dst_addr, *src1_addr, *src2_addr, *src3_addr;
   int change_p = FALSE;
 
@@ -305,6 +313,7 @@ static inline int bitmap_op3 (bitmap_t dst, const_bitmap_t src1, const_bitmap_t 
   src2_len = VARR_LENGTH (bitmap_el_t, src2);
   src3_len = VARR_LENGTH (bitmap_el_t, src3);
   len = bitmap_el_max3 (src1_len, src2_len, src3_len);
+  dst_len = VARR_LENGTH (bitmap_el_t, dst);
   bitmap_expand (dst, len * BITMAP_WORD_BITS);
   dst_addr = VARR_ADDR (bitmap_el_t, dst);
   src1_addr = VARR_ADDR (bitmap_el_t, src1);
@@ -318,6 +327,13 @@ static inline int bitmap_op3 (bitmap_t dst, const_bitmap_t src1, const_bitmap_t 
       bound = i + 1;
     if (old != dst_addr[i]) change_p = TRUE;
   }
+  /* The truncation below also removes the destination words the loop did not visit (when DST was
+     longer than all sources); a nonzero removed word is a change as well. */
+  for (i = len; i < dst_len; i++)
+    if (dst_addr[i] != 0) {
+      change_p = TRUE;
+      break;
+    }
   VARR_TRUNC (bitmap_el_t, dst, bound);
   return change_p;
 }

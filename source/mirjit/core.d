@@ -22,7 +22,9 @@ extern (C) nothrow @nogc:
 // ---- init / finish ----
 double _MIR_get_api_version();
 MIR_context_t _MIR_init(MIR_alloc_t alloc, MIR_code_alloc_t code_alloc);
-void MIR_finish(MIR_context_t ctx);
+void MIR_other_finish(MIR_context_t ctx); /// free the IR but keep generated code running
+void MIR_code_finish(MIR_context_t ctx);  /// free the generated machine code
+void MIR_finish(MIR_context_t ctx);       /// MIR_code_finish + MIR_other_finish + free the context
 
 // ---- modules & items ----
 MIR_module_t MIR_new_module(MIR_context_t ctx, const(char)* name);
